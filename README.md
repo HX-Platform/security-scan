@@ -44,6 +44,22 @@ jobs:
 | `trivy_skip_files` | string  | `""`        | Comma-separated files Trivy skips                          |
 | `semgrep_config`   | string  | `p/default` | Space-separated Semgrep rulesets                           |
 | `enforce`          | boolean | `false`     | Fail the run on blocking findings                          |
+| `trivy_block_high` | boolean | `false`     | Trivy alone blocks on HIGH+CRITICAL (Gitleaks/Semgrep stay report-only) |
+
+### Outputs
+
+| Output           | Meaning                                                                 |
+|------------------|-------------------------------------------------------------------------|
+| `trivy_verdict`  | `pass` / `blocked` / `error`. Deploy only when it equals `pass`; empty or `error` means no confirmed result. |
+| `trivy_total`    | Number of HIGH/CRITICAL Trivy findings                                  |
+
+Deploy gated on Trivy only (other scanners report but never decide):
+
+```yaml
+  deploy:
+    needs: security-scan
+    if: ${{ always() && needs.security-scan.outputs.trivy_verdict == 'pass' }}
+```
 
 ### Secrets
 
