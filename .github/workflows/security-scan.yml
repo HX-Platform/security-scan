@@ -55,6 +55,18 @@ on:
         type: boolean
         required: false
         default: false
+      trivy_block_high:
+        description: Make Trivy alone block on HIGH and CRITICAL (does not enable Gitleaks/Semgrep blocking).
+        type: boolean
+        required: false
+        default: false
+    outputs:
+      trivy_verdict:
+        description: "pass | blocked | error. Callers deploy only on 'pass'. Empty if the Trivy job never ran."
+        value: ${{ jobs.trivy.outputs.verdict }}
+      trivy_total:
+        description: Number of HIGH/CRITICAL Trivy findings.
+        value: ${{ jobs.trivy.outputs.total }}
     secrets:
       GOOGLE_CHAT_WEBHOOK:
         required: false
@@ -79,6 +91,7 @@ jobs:
     name: Trivy (deps, secrets, IaC)
     runs-on: ubuntu-latest
     outputs:
+      verdict: ${{ steps.verdict.outputs.verdict }}
       blocking: ${{ steps.count.outputs.blocking }}
       total: ${{ steps.count.outputs.total }}
     steps:
@@ -142,15 +155,42 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-      - name: Gate on CRITICAL
-        if: ${{ inputs.enforce }}
+      # trivy_block_high: any HIGH/CRITICAL blocks (total is already HIGH+CRITICAL).
+      # Otherwise only `enforce` blocks, on CRITICAL alone (previous behaviour).
+      - name: Gate
+        if: ${{ inputs.enforce || inputs.trivy_block_high }}
         env:
           BLOCKING: ${{ steps.count.outputs.blocking }}
+          TOTAL: ${{ steps.count.outputs.total }}
+          BLOCK_HIGH: ${{ inputs.trivy_block_high }}
         run: |
-          if [[ "${BLOCKING:-0}" != "0" ]]; then
-            echo "::error::Trivy found $BLOCKING CRITICAL finding(s)"
+          if [[ "$BLOCK_HIGH" == "true" ]]; then
+            N="${TOTAL:-0}"; LABEL="HIGH/CRITICAL"
+          else
+            N="${BLOCKING:-0}"; LABEL="CRITICAL"
+          fi
+          if [[ "$N" != "0" ]]; then
+            echo "::error::Trivy found $N $LABEL finding(s)"
             exit 1
           fi
+
+      # Fail closed: if the scan or count did not succeed there is no verdict
+      # of "pass", so a caller that requires 'pass' will not deploy.
+      - name: Verdict
+        id: verdict
+        if: always()
+        env:
+          COUNT: ${{ steps.count.outcome }}
+          TOTAL: ${{ steps.count.outputs.total }}
+          BLOCKING: ${{ steps.count.outputs.blocking }}
+          BLOCK_HIGH: ${{ inputs.trivy_block_high }}
+          ENFORCE: ${{ inputs.enforce }}
+        run: |
+          if [[ "$COUNT" != "success" ]]; then V=error
+          elif [[ "$BLOCK_HIGH" == "true" && "${TOTAL:-0}" != "0" ]]; then V=blocked
+          elif [[ "$ENFORCE" == "true" && "${BLOCKING:-0}" != "0" ]]; then V=blocked
+          else V=pass; fi
+          echo "verdict=$V" >> "$GITHUB_OUTPUT"
 
   gitleaks:
     name: Gitleaks (secrets in pushed commits)
@@ -339,7 +379,7 @@ jobs:
             echo ""
             echo "| Scanner | Result | Blocking findings | Total findings | Blocks on (if enforced) |"
             echo "|---|---|---|---|---|"
-            echo "| Trivy | $(icon "$TRIVY_RESULT") | $(num "$TRIVY_BLOCKING") | $(num "$TRIVY_TOTAL") | CRITICAL |"
+            echo "| Trivy | $(icon "$TRIVY_RESULT") | $(num "$TRIVY_BLOCKING") | $(num "$TRIVY_TOTAL") | CRITICAL (HIGH+CRITICAL with trivy_block_high) |"
             echo "| Gitleaks | $(icon "$GITLEAKS_RESULT") | $(num "$GITLEAKS_BLOCKING") | $(num "$GITLEAKS_TOTAL") | any leak |"
             echo "| Semgrep | $(icon "$SEMGREP_RESULT") | $(num "$SEMGREP_BLOCKING") | $(num "$SEMGREP_TOTAL") | ERROR |"
             echo ""
